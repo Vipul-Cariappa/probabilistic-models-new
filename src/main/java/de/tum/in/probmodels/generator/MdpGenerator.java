@@ -4,12 +4,17 @@ import it.unimi.dsi.fastutil.objects.Object2DoubleMap;
 import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
 import parser.State;
 import prism.ModelGenerator;
 import prism.PrismException;
 
 public class MdpGenerator extends PrismGenerator {
+  protected static final Logger logger = Logger.getLogger(MdpGenerator.class.getName());
   public MdpGenerator(ModelGenerator generator) {
     super(generator);
   }
@@ -18,6 +23,11 @@ public class MdpGenerator extends PrismGenerator {
   public Collection<Choice<State>> getChoices(State state) throws PrismException {
     ModelGenerator generator = generator();
     generator.exploreState(state);
+
+    if (generator.isLabelTrue("target")) {
+      logger.log(Level.WARNING, "Changing target state " + state + " to self loop");
+      return Collections.singleton(Choice.selfLoop(state));
+    }
 
     int choiceCount = generator.getNumChoices();
     List<Choice<State>> choices = new ArrayList<>(choiceCount);
