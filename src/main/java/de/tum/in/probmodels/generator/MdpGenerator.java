@@ -15,8 +15,16 @@ import prism.PrismException;
 
 public class MdpGenerator extends PrismGenerator {
   protected static final Logger logger = Logger.getLogger(MdpGenerator.class.getName());
+  protected final String reachTargetState;
+
   public MdpGenerator(ModelGenerator generator) {
     super(generator);
+    reachTargetState = "";
+  }
+
+  public MdpGenerator(ModelGenerator generator, String reachTargetState) {
+    super(generator);
+    this.reachTargetState = reachTargetState;
   }
 
   @Override
@@ -24,9 +32,11 @@ public class MdpGenerator extends PrismGenerator {
     ModelGenerator generator = generator();
     generator.exploreState(state);
 
-    if (generator.isLabelTrue("target")) {
-      logger.log(Level.WARNING, "Changing target state " + state + " to self loop");
-      return Collections.singleton(Choice.selfLoop(state));
+    if (!reachTargetState.isEmpty()) {
+      if (generator.isLabelTrue(reachTargetState)) {
+        logger.log(Level.WARNING, "Changing target state " + state + " to self loop");
+        return Collections.singleton(Choice.selfLoop(state));
+      }
     }
 
     int choiceCount = generator.getNumChoices();
