@@ -13,6 +13,8 @@ import prism.Pair;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 /**
@@ -22,6 +24,8 @@ import java.util.stream.Collectors;
  * @param <M>
  */
 public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
+  protected static final Logger logger = Logger.getLogger(BlackExplorer.class.getName());
+
   // A mapping to and from state numbers in partial model to state object in generator.
   protected final StateToIndex<S> stateMap = new StateToIndex<>();
   // All states which are in the partial model and explored
@@ -48,8 +52,12 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
   protected int exploredActionsCount = 0;
   protected boolean actionCountFilterActive = false;
   protected double actionCountFilter;
+  protected double requiredPrecision;
 
   protected int numTrans = 0;
+
+  protected Int2ObjectFunction<Int2ObjectFunction<Int2ObjectFunction<Pair<Double, Double>>>> confidenceWidthFunction =
+          s -> a -> s_ -> new Pair<>(0.0d, 1.0d);
 
   public Int2ObjectMap<ObjectArrayList<Int2LongMap>> getStateTransitionCounts() {
     return stateTransitionCounts;
@@ -74,6 +82,13 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
       initialStateIds.add(stateId);
     }
     model.setInitialStates(initialStateIds);
+  }
+
+  /**
+   * Setter for confidenceWidthFunction.
+   */
+  public void setConfidenceWidthFunction(Int2ObjectFunction<Int2ObjectFunction<Int2ObjectFunction<Pair<Double, Double>>>> confidenceWidthFunction){
+    this.confidenceWidthFunction = confidenceWidthFunction;
   }
 
   protected void initializeVars() {
@@ -103,8 +118,29 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
    */
   public void updateCountParams(double mecConfidence, double pMin){
     this.actionCountFilter = Math.log(mecConfidence)/Math.log(1-pMin);
+    this.requiredPrecision = pMin;
   }
 
+  public boolean updateCountsCAV19(int state, int actionIndex, int successor){
+    int originalActionIndex;
+    originalActionIndex = actionCountFilterActive ? unfilteredActionIndexMap.get(state).get(actionIndex) : actionIndex;
+
+    long newTransitionCount = incrementTransitionCount(state, originalActionIndex, successor);
+    updateStateActionDistributionInModel(state, actionIndex, originalActionIndex);
+
+    boolean newTrans = false;
+
+    if (newTransitionCount == 1){
+      numTrans++;
+    }
+
+    long actionCount = getActionCounts(state, actionIndex);
+    if(actionCount>actionCountFilter && actionCount-1<=actionCountFilter){
+      newTrans = true;
+    }
+
+    return newTrans;
+  }
 
   /**
    * Update sampled counts for a state-action-successor triplet. If update is true, the learned distributions are
@@ -123,9 +159,31 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
       numTrans++;
     }
 
-    long actionCount = getActionCounts(state, actionIndex);
-    if(actionCount>actionCountFilter && actionCount-1<=actionCountFilter){
+    List<Action> actions = model.getActions(state);
+    double lowSum = 0d;
+    for (Int2DoubleMap.Entry entry : actions.get(originalActionIndex).distribution()) {
+      int next_state = entry.getIntKey();
+      Pair<Double, Double> CW = confidenceWidthFunction.apply(state).apply(originalActionIndex).apply(next_state);
+      if (CW.first == -1)
+        lowSum += Math.max(0, entry.getDoubleValue());
+      else
+        lowSum += Math.max(0, CW.first);
+    }
+    assert 0d <= lowSum && lowSum <= 1d;
+    // long actionCount = getActionCounts(state, actionIndex);
+    if (lowSum > (1 - requiredPrecision)) {
       newTrans = true;
+      // if(actionCount>actionCountFilter && actionCount-1<=actionCountFilter){
+      //   logger.log(Level.INFO, "Deflate: Count: " + true + " Width: " + true);
+      // } else {
+      //   logger.log(Level.INFO, "Deflate: Count: " + false + " Width: " + true);
+      // }
+    } else {
+      // if(actionCount>actionCountFilter && actionCount-1<=actionCountFilter){
+      //   logger.log(Level.INFO, "Deflate: Count: " + true + " Width: " + false);
+      // } else {
+      //   logger.log(Level.INFO, "Deflate: Count: " + false + " Width: " + false);
+      // }
     }
 
     return newTrans;
@@ -410,11 +468,15 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
    *
    * For grey box, we only keep actions that has all of its successors visited
    */
-  public void activateActionCountFilter(){
+  public void activateActionCountFilter(boolean UseCAV19) {
 
     for (int i: exploredStates) {
       unfilteredActionsCache.put(i, model.getActions(i));
-      model.setActions(i, filterActions(i));
+      if (UseCAV19) {
+        model.setActions(i, filterActionsCAV19(i));
+      } else {
+        model.setActions(i, filterActions(i));
+      }
     }
     actionCountFilterActive = true;
   }
@@ -488,7 +550,7 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
     return model.getActions(stateId);
   }
 
-  public List<Action> filterActions(int stateId) {
+  public List<Action> filterActionsCAV19(int stateId) {
     List<Action> actions = model.getActions(stateId);
     List<Action> finalActions = new ArrayList<>();
     unfilteredActionIndexMap.put(stateId, new Int2IntOpenHashMap());
@@ -497,6 +559,42 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
       if(getActionCounts(stateId, i) > actionCountFilter){
         unfilteredActionIndexMap.get(stateId).put(finalActions.size(), i);
         finalActions.add(actions.get(i));
+      }
+    }
+
+    return finalActions;
+  }
+
+  public List<Action> filterActions(int stateId) {
+    List<Action> actions = model.getActions(stateId);
+    List<Action> finalActions = new ArrayList<>();
+    unfilteredActionIndexMap.put(stateId, new Int2IntOpenHashMap());
+
+    for (int actionId = 0; actionId < actions.size(); actionId++) {
+      double lowSum = 0d;
+      for (Int2DoubleMap.Entry entry : actions.get(actionId).distribution()) {
+        int successor = entry.getIntKey();
+        Pair<Double, Double> CW = confidenceWidthFunction.apply(stateId).apply(actionId).apply(successor);
+        if (CW.first == -1)
+          lowSum += Math.max(0, entry.getDoubleValue());
+        else
+          lowSum += Math.max(0, CW.first);
+      }
+      assert 0d <= lowSum && lowSum <= 1d;
+      if (lowSum > (1 - requiredPrecision)) {
+        unfilteredActionIndexMap.get(stateId).put(finalActions.size(), actionId);
+        finalActions.add(actions.get(actionId));
+        // if(getActionCounts(stateId, actionId) > actionCountFilter){
+        //   logger.log(Level.INFO, "Deflate: Count: " + true + " Width: " + true);
+        // } else {
+        //   logger.log(Level.INFO, "Deflate: Count: " + false + " Width: " + true);
+        // }
+      } else {
+        // if(getActionCounts(stateId, actionId) > actionCountFilter){
+        //   logger.log(Level.INFO, "Deflate: Count: " + true + " Width: " + false);
+        // } else {
+        //   logger.log(Level.INFO, "Deflate: Count: " + false + " Width: " + false);
+        // }
       }
     }
 
