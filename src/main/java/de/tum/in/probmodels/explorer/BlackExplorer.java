@@ -121,6 +121,27 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
     this.requiredPrecision = pMin;
   }
 
+  public boolean updateCountsCAV19(int state, int actionIndex, int successor){
+    int originalActionIndex;
+    originalActionIndex = actionCountFilterActive ? unfilteredActionIndexMap.get(state).get(actionIndex) : actionIndex;
+
+    long newTransitionCount = incrementTransitionCount(state, originalActionIndex, successor);
+    updateStateActionDistributionInModel(state, actionIndex, originalActionIndex);
+
+    boolean newTrans = false;
+
+    if (newTransitionCount == 1){
+      numTrans++;
+    }
+
+    long actionCount = getActionCounts(state, actionIndex);
+    if(actionCount>actionCountFilter && actionCount-1<=actionCountFilter){
+      newTrans = true;
+    }
+
+    return newTrans;
+  }
+
   /**
    * Update sampled counts for a state-action-successor triplet. If update is true, the learned distributions are
    * immediately updated. Returns whether a new action has been sampled more than actionCountFilter number of times.
@@ -447,11 +468,15 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
    *
    * For grey box, we only keep actions that has all of its successors visited
    */
-  public void activateActionCountFilter(){
+  public void activateActionCountFilter(boolean UseCAV19) {
 
     for (int i: exploredStates) {
       unfilteredActionsCache.put(i, model.getActions(i));
-      model.setActions(i, filterActions(i));
+      if (UseCAV19) {
+        model.setActions(i, filterActionsCAV19(i));
+      } else {
+        model.setActions(i, filterActions(i));
+      }
     }
     actionCountFilterActive = true;
   }
@@ -523,6 +548,21 @@ public class BlackExplorer<S, M extends Model> implements Explorer<S, M>{
     assert isExploredState(stateId);
 
     return model.getActions(stateId);
+  }
+
+  public List<Action> filterActionsCAV19(int stateId) {
+    List<Action> actions = model.getActions(stateId);
+    List<Action> finalActions = new ArrayList<>();
+    unfilteredActionIndexMap.put(stateId, new Int2IntOpenHashMap());
+
+    for (int i = 0; i < actions.size(); i++) {
+      if(getActionCounts(stateId, i) > actionCountFilter){
+        unfilteredActionIndexMap.get(stateId).put(finalActions.size(), i);
+        finalActions.add(actions.get(i));
+      }
+    }
+
+    return finalActions;
   }
 
   public List<Action> filterActions(int stateId) {
